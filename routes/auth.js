@@ -7,25 +7,107 @@ const router = express.Router();
 // In-memory storage for OTPs (in production, use Redis or database)
 const otpStorage = new Map();
 
-// User registration with OTP
+// User registration with OTP (supports both email and phone)
 router.post('/register', async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, phone, password, registrationType } = req.body;
 
     // Validate required fields
-    if (!name || !email || !password) {
+    if (!name || !password || !registrationType) {
       return res.status(400).json({
-        message: 'All fields are required',
+        message: 'Name, password, and registration type are required',
         error: 'Missing required fields'
       });
     }
 
-    // Validate email format
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    if (!emailRegex.test(email)) {
+    // Validate registration type specific fields
+    if (registrationType === 'email') {
+      if (!email) {
+        return res.status(400).json({
+          message: 'Email is required for email registration',
+          error: 'Missing email address'
+        });
+      }
+
+      // Validate email format
+      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+      if (!emailRegex.test(email)) {
+        return res.status(400).json({
+          message: 'Invalid email format',
+          error: 'Please enter a valid email address'
+        });
+      }
+
+      // Check if user already exists with email
+      const existingUser = await User.findOne({ email: email.toLowerCase() });
+      if (existingUser) {
+        return res.status(409).json({
+          message: 'User already exists',
+          error: 'An account with this email already exists'
+        });
+      }
+    } else if (registrationType === 'phone') {
+      if (!phone) {
+        return res.status(400).json({
+          message: 'Phone number is required for phone registration',
+          error: 'Missing phone number'
+        });
+      }
+
+      // Validate Uganda phone number format
+      const phoneRegex = /^(\+256|0)[0-9]{9}$/;
+      if (!phoneRegex.test(phone)) {
+        return res.status(400).json({
+          message: 'Invalid phone number format',
+          error: 'Please use format +256XXXXXXXXX or 07XXXXXXXX'
+        });
+      }
+
+      // Normalize phone number (convert 07XXXXXXXX to +256XXXXXXXX)
+      const normalizedPhone = phone.startsWith('0') ? '+256' + phone.substring(1) : phone;
+
+      // Check if user already exists with phone
+      const existingUser = await User.findOne({ phone: normalizedPhone });
+      if (existingUser) {
+        return res.status(409).json({
+          message: 'User already exists',
+          error: 'An account with this phone number already exists'
+        });
+      }
+
+      // For phone registration, create user directly without OTP
+      const newUser = new User({
+        name,
+        phone: normalizedPhone,
+        password, // Will be hashed by pre-save middleware
+        role: 'user'
+      });
+
+      const savedUser = await newUser.save();
+      console.log('Phone user account created successfully:', savedUser._id);
+
+      // Generate JWT token
+      const token = jwt.sign(
+        { userId: savedUser._id },
+        process.env.JWT_SECRET,
+        { expiresIn: '30d' }
+      );
+
+      return res.status(201).json({
+        message: 'Account created successfully! You can now login.',
+        success: true,
+        token,
+        user: {
+          id: savedUser._id,
+          name: savedUser.name,
+          phone: savedUser.phone,
+          role: savedUser.role
+        }
+      });
+    } else {
       return res.status(400).json({
-        message: 'Invalid email format',
-        error: 'Please enter a valid email address'
+        message: 'Invalid registration type',
+        error: 'Registration type must be either "email" or "phone"'
       });
     }
 
@@ -37,45 +119,39 @@ router.post('/register', async (req, res) => {
       });
     }
 
-    // Check if user already exists
-    const existingUser = await User.findOne({ email: email.toLowerCase() });
-    if (existingUser) {
-      return res.status(409).json({
-        message: 'User already exists',
-        error: 'An account with this email already exists'
+    // Email registration continues with OTP process
+    if (registrationType === 'email') {
+      // Generate 6-digit OTP for users
+      const otp = generateUserOTP();
+
+      // Store OTP with expiration (10 minutes)
+      otpStorage.set(email, {
+        otp: otp,
+        expires: Date.now() + 10 * 60 * 1000, // 10 minutes
+        attempts: 0,
+        userData: { name, email, password } // Store plain password, will be hashed when saving to DB
+      });
+
+      console.log('OTP stored for user email:', email, 'OTP:', otp);
+
+      // Send OTP email using user-focused template
+      const emailResult = await sendUserOTPEmail(email, name, otp, 'Account Verification');
+
+      if (!emailResult.success) {
+        console.log('Failed to send email:', emailResult.error);
+        return res.status(500).json({
+          message: 'Failed to send verification email',
+          error: 'Please try again or contact support'
+        });
+      }
+
+      console.log('OTP email sent successfully to:', email);
+
+      res.status(200).json({
+        message: 'Registration initiated! Please check your email for the verification code.',
+        success: true
       });
     }
-
-    // Generate 6-digit OTP for users
-    const otp = generateUserOTP();
-
-    // Store OTP with expiration (10 minutes)
-    otpStorage.set(email, {
-      otp: otp,
-      expires: Date.now() + 10 * 60 * 1000, // 10 minutes
-      attempts: 0,
-      userData: { name, email, password } // Store plain password, will be hashed when saving to DB
-    });
-
-    console.log('OTP stored for user email:', email, 'OTP:', otp);
-
-    // Send OTP email using user-focused template
-    const emailResult = await sendUserOTPEmail(email, name, otp, 'Account Verification');
-
-    if (!emailResult.success) {
-      console.log('Failed to send email:', emailResult.error);
-      return res.status(500).json({
-        message: 'Failed to send verification email',
-        error: 'Please try again or contact support'
-      });
-    }
-
-    console.log('OTP email sent successfully to:', email);
-
-    res.status(200).json({
-      message: 'Registration initiated! Please check your email for the verification code.',
-      success: true
-    });
 
   } catch (error) {
     console.error('User registration error:', error);
@@ -256,29 +332,45 @@ router.post('/resend-otp', async (req, res) => {
   }
 });
 
-// Login user
+// Login user (supports both email and phone)
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, phone, password } = req.body;
 
-    console.log(`🔐 User login attempt for email: ${email}`);
+    console.log(`🔐 User login attempt for:`, { email, phone });
 
-    if (!email || !password) {
-      console.log('❌ Missing email or password');
+    if ((!email && !phone) || !password) {
+      console.log('❌ Missing email/phone or password');
       return res.status(400).json({
-        message: 'Email and password are required',
+        message: 'Email/phone and password are required',
         error: 'Missing required fields'
       });
     }
 
-    // Find user by email
-    const user = await User.findOne({ email: email.toLowerCase() });
-    if (!user) {
-      console.log(`❌ No user found for email: ${email}`);
-      return res.status(401).json({
-        message: 'Invalid credentials',
-        error: 'Email or password is incorrect'
-      });
+    let user;
+    
+    // Determine if login is by email or phone
+    if (email) {
+      // Login by email
+      user = await User.findOne({ email: email.toLowerCase() });
+      if (!user) {
+        console.log(`❌ No user found for email: ${email}`);
+        return res.status(401).json({
+          message: 'Invalid credentials',
+          error: 'Email or password is incorrect'
+        });
+      }
+    } else if (phone) {
+      // Login by phone - normalize phone number
+      const normalizedPhone = phone.startsWith('0') ? '+256' + phone.substring(1) : phone;
+      user = await User.findOne({ phone: normalizedPhone });
+      if (!user) {
+        console.log(`❌ No user found for phone: ${phone}`);
+        return res.status(401).json({
+          message: 'Invalid credentials',
+          error: 'Phone number or password is incorrect'
+        });
+      }
     }
 
     console.log(`✅ User found: ${user.name}`);
@@ -286,14 +378,14 @@ router.post('/login', async (req, res) => {
     // Check password
     const isPasswordValid = await user.comparePassword(password);
     if (!isPasswordValid) {
-      console.log(`❌ Invalid password for: ${email}`);
+      console.log(`❌ Invalid password for: ${email || phone}`);
       return res.status(401).json({
         message: 'Invalid credentials',
-        error: 'Email or password is incorrect'
+        error: 'Email/phone or password is incorrect'
       });
     }
 
-    console.log(`✅ Login successful for: ${email}`);
+    console.log(`✅ Login successful for: ${email || phone}`);
 
     // Generate JWT token
     const token = jwt.sign(
@@ -310,6 +402,7 @@ router.post('/login', async (req, res) => {
         id: user._id,
         name: user.name,
         email: user.email,
+        phone: user.phone,
         role: user.role
       }
     });

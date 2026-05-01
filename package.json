@@ -1,7 +1,7 @@
 {
-  "name": "global-investments-backend",
+  "name": "shopping-app-backend",
   "version": "1.0.0",
-  "description": "Backend API for Global Investments platform",
+  "description": "Backend API for shopping application",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",

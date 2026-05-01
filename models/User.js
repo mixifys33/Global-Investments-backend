@@ -10,7 +10,7 @@ const addressSchema = new mongoose.Schema({
   apartment: { type: String, trim: true },
   city: { type: String, required: true, trim: true },
   region: { type: String, trim: true },
-  country: { type: String, default: '', trim: true },
+  country: { type: String, default: 'Uganda', trim: true },
   postalCode: { type: String, trim: true },
   isDefault: { type: Boolean, default: false },
 }, { _id: true, timestamps: true });
@@ -23,10 +23,17 @@ const userSchema = new mongoose.Schema({
   },
   email: {
     type: String,
-    required: true,
     unique: true,
+    sparse: true, // Allows multiple null values
     lowercase: true,
-    trim: true
+    trim: true,
+    validate: {
+      validator: function(v) {
+        // Email is required only if phone is not provided
+        return this.phone || v;
+      },
+      message: 'Either email or phone number is required'
+    }
   },
   password: {
     type: String,
@@ -35,7 +42,16 @@ const userSchema = new mongoose.Schema({
   },
   phone: {
     type: String,
-    trim: true
+    unique: true,
+    sparse: true, // Allows multiple null values
+    trim: true,
+    validate: {
+      validator: function(v) {
+        // Phone is required only if email is not provided
+        return this.email || v;
+      },
+      message: 'Either email or phone number is required'
+    }
   },
   address: {
     type: String,
